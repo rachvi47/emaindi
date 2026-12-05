@@ -49,7 +49,7 @@ export async function readChatMessages(uid, cid) {
     const req = tx.objectStore("messages").index("chatKey").getAll(chatKey(uid, cid));
     req.onsuccess = () => {
       // CHANGED: expireAt is stored as plain milliseconds (expireAtMs) and restored the same way as createdAt
-      const rows = (req.result || []).map(({key, chatKey: ck, createdAtMs, expireAtMs, ...m}) => ({...m, createdAt: timestamp(createdAtMs), ...(expireAtMs ? {expireAt: timestamp(expireAtMs)} : {})}));
+      const rows = (req.result || []).map(({key, chatKey: ck, createdAtMs, expireAtMs, updatedAtMs, ...m}) => ({...m, createdAt: timestamp(createdAtMs), ...(expireAtMs ? {expireAt: timestamp(expireAtMs)} : {}), ...(updatedAtMs ? {updatedAt: timestamp(updatedAtMs)} : {})}));
       rows.sort((a, b) => timestampMs(a.createdAt) - timestampMs(b.createdAt));
       resolve(rows);
     };
@@ -69,8 +69,8 @@ export async function saveChatMessages(uid, cid, messages) {
   for (let i = selected.length - 1; i >= 0; i--) {
     const m = selected[i], rowBytes = sizeOf(m);
     if (bounded.length && bytes + rowBytes > MAX_CHAT_CACHE_BYTES) continue;
-    const {createdAt, expireAt, ...plain} = m;
-    bounded.push({key: uid + "::" + cid + "::" + m.id, chatKey: chatKey(uid, cid), createdAtMs: timestampMs(createdAt), expireAtMs: timestampMs(expireAt), ...plain});
+    const {createdAt, expireAt, updatedAt, ...plain} = m;
+    bounded.push({key: uid + "::" + cid + "::" + m.id, chatKey: chatKey(uid, cid), createdAtMs: timestampMs(createdAt), expireAtMs: timestampMs(expireAt), updatedAtMs: timestampMs(updatedAt), ...plain});
     bytes += rowBytes;
   }
   bounded.reverse();
