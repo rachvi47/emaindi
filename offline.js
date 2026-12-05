@@ -1,13 +1,15 @@
-// offline.js - per-account IndexedDB cache for recent chat history and media.
-// Firebase Firestore persistence remains the source of truth and queues offline writes.
+// offline.js - per-account IndexedDB store for the FULL chat history and media on this device.
+// Firestore keeps only the last 7 days (expireAt + TTL). Everything older lives here (and later in the Google Drive backup).
 const DB_NAME = "emaindi-offline-v1";
 const DB_VERSION = 1;
-const MAX_MESSAGES_PER_CHAT = 200;
-const MAX_CHAT_CACHE_BYTES = 20 * 1024 * 1024;
-const MAX_ACCOUNT_CACHE_BYTES = 50 * 1024 * 1024;
-const MAX_ACCOUNT_CACHE_MESSAGES = 2000;
+// CHANGED: these used to be 200 messages / 20 MB per chat and 2000 messages / 50 MB per account,
+// which would have thrown away old history. Raised so history is kept. Oldest messages are only evicted past these limits.
+const MAX_MESSAGES_PER_CHAT = 100000;
+const MAX_CHAT_CACHE_BYTES = 400 * 1024 * 1024;
+const MAX_ACCOUNT_CACHE_BYTES = 1024 * 1024 * 1024;
+const MAX_ACCOUNT_CACHE_MESSAGES = 300000;
 
-let dbPromise;
+let dbPromise, persistAsked = false;
 function openDB() {
   if (dbPromise) return dbPromise;
   dbPromise = new Promise((resolve, reject) => {
@@ -26,9 +28,18 @@ function openDB() {
   return dbPromise;
 }
 
+// NEW: ask the browser not to clear this storage when the device runs low on space (best effort, the browser may say no)
+function askPersist() {
+  if (persistAsked) return;
+  persistAsked = true;
+  try { if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {}); } catch (e) {}
+}
+
 const chatKey = (uid, cid) => uid + "::" + cid;
 const timestampMs = (v) => v && typeof v.toMillis === "function" ? v.toMillis() : Number(v || 0);
 const timestamp = (n) => n ? {toMillis: () => n} : null;
+// cheap size estimate (the old code stringified every message on every save, which is slow with thousands of messages)
+const sizeOf = (m) => 400 + String(m.text || "").length + (m.img ? m.img.length : 0) + (m.audio ? m.audio.length : 0);
 
 export async function readChatMessages(uid, cid) {
   if (!uid || !cid || !("indexedDB" in window)) return [];
@@ -37,7 +48,8 @@ export async function readChatMessages(uid, cid) {
     const tx = db.transaction("messages", "readonly");
     const req = tx.objectStore("messages").index("chatKey").getAll(chatKey(uid, cid));
     req.onsuccess = () => {
-      const rows = (req.result || []).map(({key, chatKey: ck, createdAtMs, ...m}) => ({...m, createdAt: timestamp(createdAtMs)}));
+      // CHANGED: expireAt is stored as plain milliseconds (expireAtMs) and restored the same way as createdAt
+      const rows = (req.result || []).map(({key, chatKey: ck, createdAtMs, expireAtMs, ...m}) => ({...m, createdAt: timestamp(createdAtMs), ...(expireAtMs ? {expireAt: timestamp(expireAtMs)} : {})}));
       rows.sort((a, b) => timestampMs(a.createdAt) - timestampMs(b.createdAt));
       resolve(rows);
     };
@@ -45,31 +57,37 @@ export async function readChatMessages(uid, cid) {
   });
 }
 
+// Replaces this chat's stored messages with the list you pass (chat.js passes the full local history).
 export async function saveChatMessages(uid, cid, messages) {
   if (!uid || !cid || !("indexedDB" in window)) return;
+  askPersist();
   const ordered = [...messages].sort((a, b) => timestampMs(a.createdAt) - timestampMs(b.createdAt));
   const selected = ordered.slice(-MAX_MESSAGES_PER_CHAT);
-  // Keep a bounded recent window. Large image/voice payloads count toward the same budget.
+  // Keep the newest messages that fit in the per-chat size budget (media counts toward it).
   let bytes = 0;
   const bounded = [];
   for (let i = selected.length - 1; i >= 0; i--) {
-    const m = selected[i];
-    const rowBytes = new Blob([JSON.stringify(m)]).size;
+    const m = selected[i], rowBytes = sizeOf(m);
     if (bounded.length && bytes + rowBytes > MAX_CHAT_CACHE_BYTES) continue;
-    const {createdAt, ...plain} = m;
-    bounded.push({key: uid + "::" + cid + "::" + m.id, chatKey: chatKey(uid, cid), createdAtMs: timestampMs(createdAt), ...plain});
+    const {createdAt, expireAt, ...plain} = m;
+    bounded.push({key: uid + "::" + cid + "::" + m.id, chatKey: chatKey(uid, cid), createdAtMs: timestampMs(createdAt), expireAtMs: timestampMs(expireAt), ...plain});
     bytes += rowBytes;
   }
   bounded.reverse();
+  const keep = new Set(bounded.map((r) => r.key));
   const db = await openDB();
   await new Promise((resolve, reject) => {
     const tx = db.transaction("messages", "readwrite");
     const store = tx.objectStore("messages");
-    const req = store.index("chatKey").openCursor(IDBKeyRange.only(chatKey(uid, cid)));
+    // CHANGED: write the rows first, then delete only the rows that are no longer in the list
+    // (the old code deleted every row of the chat and re-wrote them all, so an interrupted save could lose history)
+    bounded.forEach((row) => store.put(row));
+    const req = store.index("chatKey").openKeyCursor(IDBKeyRange.only(chatKey(uid, cid)));
     req.onsuccess = () => {
       const cursor = req.result;
-      if (cursor) { cursor.delete(); cursor.continue(); }
-      else bounded.forEach((row) => store.put(row));
+      if (!cursor) return;
+      if (!keep.has(cursor.primaryKey)) store.delete(cursor.primaryKey);
+      cursor.continue();
     };
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error || new Error("Could not save offline messages"));
@@ -90,7 +108,7 @@ async function enforceAccountBudget(uid, db) {
       if (cursor) {
         const row = cursor.value;
         if (row.key.startsWith(uid + "::")) {
-          let size = 0; try { size = new Blob([JSON.stringify(row)]).size; } catch (e) {}
+          const size = sizeOf(row);
           rows.push({key: row.key, size, createdAtMs: row.createdAtMs || 0, pending: !!row.pending});
           total += size;
         }
@@ -98,6 +116,7 @@ async function enforceAccountBudget(uid, db) {
         return;
       }
       let count = rows.length;
+      if (total <= MAX_ACCOUNT_CACHE_BYTES && count <= MAX_ACCOUNT_CACHE_MESSAGES) return;   // nothing to trim
       rows.sort((a, b) => a.createdAtMs - b.createdAtMs);
       for (const row of rows) {
         if (total <= MAX_ACCOUNT_CACHE_BYTES && count <= MAX_ACCOUNT_CACHE_MESSAGES) break;
@@ -146,7 +165,7 @@ export async function offlineCacheStats(uid) {
       if (!cursor) return;
       if (cursor.value.key.startsWith(uid + "::")) {
         count++;
-        try { bytes += new Blob([JSON.stringify(cursor.value)]).size; } catch (e) {}
+        bytes += sizeOf(cursor.value);
       }
       cursor.continue();
     };
