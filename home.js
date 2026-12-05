@@ -4,6 +4,7 @@ import {$, esc, ms, me, chats, people, hooks, watch, peerOf, chatId, visibleChat
   lockedIds, isLocked, isUnlocked, relock, askUnlock, changeLockPin, toggleLock, deleteChat, openModal, closeModal, onBack,
   showInfo, startSession, saveCache, dialog, toast, fitViewport, groupAvatar, pickPeople, toggleLockById, mySet, isBlocked, toggleBlock, contacts, isMuted, isArchived, archivedIds, setMute, toggleArchive, dayLabel, hm, isPinned, togglePin, pinnedIds, myDeviceId} from "./common.js";
 import {initCalls, startCall} from "./call.js";
+import {readChatMessages, mergeChatMessages} from "./offline.js";   // NEW: call history is kept on the phone too
 import {deleteDoc} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
 // push.js is loaded only when needed, so the app still works even if that file is missing or broken
 const initPush = (uid) => import("./push.js").then((m) => m.initPush(uid)).catch((e) => console.warn("Push:", e));
@@ -411,24 +412,16 @@ function showScanned(u) {
   };
 }
 
-/* ---------- offline: banner + keep the latest messages of recent chats on the phone ---------- */
-const prefetched = new Set();
-function prefetchRecent() {
-  if (!navigator.onLine || !me || me.cached) return;
-  chats.filter(visibleChat).slice(0, 8).forEach((c) => {
-    const k = c.id + ms(c.lastMessageAt);
-    if (prefetched.has(k)) return;
-    prefetched.add(k);
-    getDocs(query(collection(db, "chats", c.id, "messages"), orderBy("createdAt", "desc"), limit(40))).catch(() => {});
-  });
-}
-hooks.chatsChanged = () => { prefetchRecent(); if (tab === "calls" && !callCache.at && !callsLoading) loadCalls(true); };
+/* ---------- offline: banner ---------- */
+// REMOVED: prefetchRecent(). It read the last 40 messages of 8 chats from Firestore every time the chat list changed
+// (up to 320 reads each time). chat.js now keeps the full history on the phone and only asks for new messages, so this extra reading is not needed.
+hooks.chatsChanged = () => { if (tab === "calls" && !callCache.at && !callsLoading) loadCalls(true); };
 // NEW: save the chat list on the phone right before the page is closed, reloaded or hidden (common.js already saves on every change)
 const saveNow = () => { try { saveCache(true); } catch (e) {} };
 addEventListener("pagehide", saveNow);
 document.addEventListener("visibilitychange", () => { if (document.hidden) saveNow(); });
 function netBanner() { const b = $("#offline"); if (b) b.hidden = navigator.onLine; }
-addEventListener("online", () => { netBanner(); prefetchRecent(); });
+addEventListener("online", netBanner);
 addEventListener("offline", netBanner);
 netBanner();
 
@@ -466,6 +459,8 @@ function setTab(t) {
 const fmtDur = (s) => (s >= 3600 ? Math.floor(s / 3600) + "h " + Math.floor((s % 3600) / 60) + "m" : s >= 60 ? Math.floor(s / 60) + "m " + (s % 60) + "s" : s + "s");
 
 // the call history is read from the call messages stored in each chat (newest first)
+// CHANGED: Firestore now keeps messages (and call lines) for 7 days only, so the long-term call history is read from this phone's
+// own storage, and the last 7 days from Firestore are added to it (and saved on the phone for next time).
 async function loadCalls(force) {
   if (!me) return;
   if (callCache.items.length) paintCalls(); else $("#calls").innerHTML = '<div class="none">Loading calls…</div>';
@@ -475,18 +470,24 @@ async function loadCalls(force) {
   try {
     const locked = new Set(lockedIds());
     const targets = chats.filter((c) => visibleChat(c) && !c.isGroup && !locked.has(c.id) && peerOf(c) !== me.uid && peerOf(c) !== "ai").slice(0, 80);
-    const out = [];
+    const byKey = new Map();
     await Promise.all(targets.map(async (c) => {
+      const gone = ms(c.deletedAt && c.deletedAt[me.uid]);
+      const add = (m) => {
+        const t = ms(m.createdAt);
+        if (m.type === "call" && t > gone && !(m.deletedFor || []).includes(me.uid)) byKey.set(c.id + "/" + m.id, {peer: peerOf(c), mine: m.senderId === me.uid, status: m.callStatus, dur: m.dur || 0, t});
+      };
+      // 1) everything this phone already has
+      try { (await readChatMessages(me.uid, c.id)).forEach(add); } catch (e) { console.warn("Local call history:", c.id, e); }
+      // 2) the last 7 days from Firestore
       try {
         const s = await getDocs(query(collection(db, "chats", c.id, "messages"), where("type", "==", "call")));
-        const gone = ms(c.deletedAt && c.deletedAt[me.uid]);
-        s.docs.forEach((d) => {
-          const m = d.data({serverTimestamps: "estimate"}), t = ms(m.createdAt);
-          if (t > gone && !(m.deletedFor || []).includes(me.uid)) out.push({peer: peerOf(c), mine: m.senderId === me.uid, status: m.callStatus, dur: m.dur || 0, t});
-        });
+        const fresh = s.docs.map((d) => ({id: d.id, ...d.data({serverTimestamps: "estimate"})}));
+        fresh.forEach(add);
+        if (fresh.length) mergeChatMessages(me.uid, c.id, fresh).catch((e) => console.warn("Could not save call history:", e));
       } catch (e) { console.warn("Call history:", c.id, e.code || e); }
     }));
-    out.sort((x, y) => y.t - x.t);
+    const out = [...byKey.values()].sort((x, y) => y.t - x.t);
     callCache = {at: targets.length ? Date.now() : 0, items: out.slice(0, 200)};
   } finally { callsLoading = false; }
   if (tab === "calls") paintCalls();
