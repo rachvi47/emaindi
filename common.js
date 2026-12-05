@@ -1,5 +1,6 @@
 // common.js - code shared by home.html (chat list) and chat.html (one conversation).
 import {auth,db,signOut,onAuthStateChanged,doc,getDoc,setDoc,updateDoc,addDoc,collection,query,where,orderBy,onSnapshot,getDocs,serverTimestamp,increment,arrayUnion,limit} from "./fire.js";
+import {clearChatOfflineMessages} from "./offline.js";   // NEW: deleting a chat also removes its messages from this phone
 
 export const $ = (s) => document.querySelector(s);
 export const esc = (s = "") => String(s).replace(/[&<>"']/g, (c) => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -373,6 +374,7 @@ export async function deleteChat(uid) {
   const id = chatId(me.uid, uid);
   const ok = await dialog({title: "Delete this chat?", text: "It is removed from your chat list. The other person keeps their copy. The chat comes back if a new message arrives.", ok: "Delete", danger: true});
   if (!ok) return false;
+  clearChatOfflineMessages(me.uid, id).catch(() => {});   // NEW: also remove this chat's saved messages from this phone
   updateDoc(doc(db, "chats", id), {["deletedAt." + me.uid]: serverTimestamp(), ["unread." + me.uid]: 0}).catch((err) => { console.error(err); toast("Could not delete the chat."); });
   return true;
 }
