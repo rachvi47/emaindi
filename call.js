@@ -7,6 +7,9 @@ import {$, esc, ms, me, nameOf, avatar, toast, chatId, onBack, watch} from "./co
 // add one below, for example  {urls: "turn:YOUR_HOST:3478", username: "USER", credential: "PASS"}
 const ICE = {iceServers: [{urls: ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302"]}]};
 
+// NEW: the server keeps call lines in the chat for 7 days only (same as messages); history older than that lives on the device.
+const KEEP_MS = 7 * 864e5;
+
 let call = null, initialized = false, ctx = null, ringTimer = null;
 export const inCall = () => !!call;
 
@@ -156,7 +159,8 @@ function cleanup() {
 function logCall(peerUid, status, dur) {      // the caller writes one line into the chat, like WhatsApp
   const id = chatId(me.uid, peerUid);
   const text = status === "ended" ? "Voice call" : status === "declined" ? "Call declined" : "Missed voice call";
-  addDoc(collection(db, "chats", id, "messages"), {senderId: me.uid, type: "call", callStatus: status, dur, text, createdAt: serverTimestamp(), deleted: false}).catch(() => {});
+  // CHANGED: updatedAt (so other devices fetch it with the "newer than" query) and expireAt (so the server deletes it after 7 days)
+  addDoc(collection(db, "chats", id, "messages"), {senderId: me.uid, type: "call", callStatus: status, dur, text, createdAt: serverTimestamp(), updatedAt: serverTimestamp(), expireAt: new Date(Date.now() + KEEP_MS), deleted: false}).catch(() => {});
   setDoc(doc(db, "chats", id), {participants: [me.uid, peerUid].sort(), lastMessage: "📞 " + text, lastMessageAt: serverTimestamp(), lastSender: me.uid, unread: {[peerUid]: increment(status === "ended" ? 0 : 1)}}, {merge: true}).catch(() => {});
 }
 function finish(status) {
