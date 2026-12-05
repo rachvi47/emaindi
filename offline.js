@@ -96,6 +96,32 @@ export async function saveChatMessages(uid, cid, messages) {
   await enforceAccountBudget(uid, db);
 }
 
+// NEW: adds messages this device does not have yet and NEVER overwrites or deletes anything.
+// Used when only a few messages of a chat are fetched (for example call lines for the Calls tab).
+// These rows are flagged partial so chat.js does not mistake them for a complete sync of the chat.
+export async function mergeChatMessages(uid, cid, messages) {
+  if (!uid || !cid || !messages || !messages.length || !("indexedDB" in window)) return;
+  askPersist();
+  const db = await openDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction("messages", "readwrite");
+    const store = tx.objectStore("messages");
+    const kr = store.index("chatKey").getAllKeys(IDBKeyRange.only(chatKey(uid, cid)));
+    kr.onsuccess = () => {
+      const have = new Set(kr.result || []);
+      for (const m of messages) {
+        const key = uid + "::" + cid + "::" + m.id;
+        if (have.has(key)) continue;
+        const {createdAt, expireAt, updatedAt, ...plain} = m;
+        store.put({key, chatKey: chatKey(uid, cid), createdAtMs: timestampMs(createdAt), expireAtMs: timestampMs(expireAt), updatedAtMs: timestampMs(updatedAt), ...plain, partial: true});
+      }
+    };
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error || new Error("Could not merge offline messages"));
+    tx.onabort = () => reject(tx.error || new Error("Offline merge was aborted"));
+  });
+}
+
 async function enforceAccountBudget(uid, db) {
   await new Promise((resolve, reject) => {
     const tx = db.transaction("messages", "readwrite");
@@ -141,6 +167,25 @@ export async function clearAccountOfflineMessages(uid) {
       const cursor = req.result;
       if (!cursor) return;
       if (cursor.value.key.startsWith(uid + "::")) cursor.delete();
+      cursor.continue();
+    };
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// NEW: removes one chat's messages from this device (used when the user deletes or clears a chat)
+export async function clearChatOfflineMessages(uid, cid) {
+  if (!uid || !cid || !("indexedDB" in window)) return;
+  const db = await openDB();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction("messages", "readwrite");
+    const store = tx.objectStore("messages");
+    const req = store.index("chatKey").openKeyCursor(IDBKeyRange.only(chatKey(uid, cid)));
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      store.delete(cursor.primaryKey);
       cursor.continue();
     };
     tx.oncomplete = resolve;
