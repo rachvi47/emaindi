@@ -22,8 +22,12 @@ const peerUid = GROUP ? "" : qs.get("u");
 const AI = peerUid === "ai";   // the built-in AI assistant chat (private to each person)
 if (!peerUid && !GROUP) location.replace("home.html");
 const MAX_MEDIA = 720000;      // a Firestore document must stay under 1 MB, so photos / voice are kept below this size
+// NEW: the server keeps every message for 7 days only (Firestore TTL deletes it after expireAt). Full history lives on the device.
+const KEEP_MS = 7 * 864e5;
+const expireAt = () => new Date(Date.now() + KEEP_MS);
 
 let cid = "", cur = null, msgs = [], raw = [], replyTo = null, msgUnsub = null, snapSeq = 0, listening = false, unlocked = false, needRelock = false, leaving = false;
+let store = new Map();   // NEW: id -> message. The full local history of this chat (server window + older cached messages)
 const goHome = () => location.replace("home.html");
 const fmt = (s) => Math.floor(s / 60) + ":" + String(Math.round(s) % 60).padStart(2, "0");
 const msgPreview = (m) => m.deleted ? "🚫 Deleted message" : m.type === "image" ? "📷 " + (m.text || "Photo") : m.type === "voice" ? "🎤 Voice message" : m.type === "video" ? "🎥 Video" : m.type === "file" ? "📎 " + (m.name || "File") : m.type === "poll" ? "📊 " + (m.question || "Poll") : m.type === "location" ? "📍 Location" : m.type === "contact" ? "👤 " + (m.name || "Contact") : m.type === "call" ? "📞 " + m.text : m.text;
@@ -103,19 +107,30 @@ async function begin(known) {
     catch (err) { console.error(err); toast("Could not open chat: " + (err.code || err.message)); return; }
   }
   msgUnsub && msgUnsub();
-  // Paint recent messages from this account's local IndexedDB immediately, before network sync.
+  // Paint the full local history from this account's IndexedDB immediately, before network sync.
   try {
     const cached = await readChatMessages(me.uid, cid);
+    store = new Map(cached.map((m) => [m.id, m]));   // NEW: keep everything that was saved on this device
     if (cached.length && unlocked) {
       raw = cached.filter(visibleMsg);
       await decodeAndShow();
     }
   } catch (e) { console.warn("Local message cache unavailable:", e); }
   msgUnsub = onSnapshot(query(collection(db, "chats", cid, "messages"), orderBy("createdAt")), (s) => {
-    const all = s.docs.map((d) => ({id: d.id, pending: d.metadata.hasPendingWrites && d.data().createdAt == null, ...d.data({serverTimestamps: "estimate"})}));
-    purgeExpired(all);
+    // CHANGED: merge the server messages into the local history instead of replacing it.
+    // Messages that Firestore removed because they passed their 7 days (expireAt) are KEPT on this device.
+    const now = Date.now(), serverIds = new Set(s.docs.map((d) => d.id));
+    s.docChanges().forEach((ch) => {
+      const d = ch.doc, data = {id: d.id, pending: d.metadata.hasPendingWrites && d.data().createdAt == null, ...d.data({serverTimestamps: "estimate"})};
+      if (ch.type === "removed") {
+        const exp = data.expireAt ? ms(data.expireAt) : 0;
+        if (!(exp && exp <= now)) store.delete(d.id);   // deleted on purpose -> remove here too; expired by the 7-day TTL -> keep
+      } else store.set(d.id, data);
+    });
+    const all = [...store.values()].sort((a, b) => ms(a.createdAt) - ms(b.createdAt));
+    purgeExpired(all.filter((m) => serverIds.has(m.id)));
     raw = all.filter(visibleMsg);
-    saveChatMessages(me.uid, cid, raw).catch((e) => console.warn("Could not update local message cache:", e));
+    saveChatMessages(me.uid, cid, all.filter((m) => !m.pending)).catch((e) => console.warn("Could not update local message cache:", e));
     decodeAndShow();
   }, (err) => { console.error("Message sync failed:", err); toast("Messages could not sync: " + (err.code || err.message || "check your connection")); });
 }
@@ -252,7 +267,7 @@ async function sendMessage(fields, previewText) {
     try { await setDoc(doc(db, "chats", cid), {participants: [me.uid, "ai"].sort(), isAI: true}, {merge: true}); } catch (err) { fail(err); return false; }
   }
   // not awaited on purpose: offline, these wait in the phone's queue and go out when the internet returns
-  addDoc(collection(db, "chats", cid, "messages"), {senderId: me.uid, createdAt: serverTimestamp(), replyTo: rep, deleted: false, ...fields, ...(ment.length ? {mentions: ment} : {}), text}).catch(fail);
+  addDoc(collection(db, "chats", cid, "messages"), {senderId: me.uid, createdAt: serverTimestamp(), expireAt: expireAt(), replyTo: rep, deleted: false, ...fields, ...(ment.length ? {mentions: ment} : {}), text}).catch(fail);
   // CHANGED: a message to yourself is never "unread"
   const chatUpdate = {lastMessage: last, lastMessageAt: serverTimestamp(), lastSender: me.uid};
   if (GROUP) chatUpdate.lastMentions = ment.map((x) => x.u);   // lets muted people still be alerted
@@ -643,7 +658,7 @@ async function postTo(c, m) {
     : m.type === "voice" ? {type: "voice", audio: m.audio, dur: m.dur || 0, text: ""}
     : {text: await encryptText(peer, m.text || "")};
   const last = await encryptText(peer, msgPreview(m).slice(0, 200));
-  addDoc(collection(db, "chats", c.id, "messages"), {senderId: me.uid, createdAt: serverTimestamp(), replyTo: null, deleted: false, fwd: true, ...fields}).catch(console.error);
+  addDoc(collection(db, "chats", c.id, "messages"), {senderId: me.uid, createdAt: serverTimestamp(), expireAt: expireAt(), replyTo: null, deleted: false, fwd: true, ...fields}).catch(console.error);
   const upd = {lastMessage: last, lastMessageAt: serverTimestamp(), lastSender: me.uid};
   if (g) { upd.lastMentions = []; (c.participants || []).filter((u) => u !== me.uid).forEach((u) => (upd["unread." + u] = increment(1))); }
   else if (!self) upd["unread." + peer] = increment(1);
@@ -734,7 +749,7 @@ async function revokeInvite() {
 }
 
 /* ---------- GROUPS: group info, settings, roles, photo, delete ---------- */
-const sysMsg = (text) => addDoc(collection(db, "chats", cid, "messages"), {type: "system", text, senderId: me.uid, createdAt: serverTimestamp(), deleted: false}).catch(console.error);
+const sysMsg = (text) => addDoc(collection(db, "chats", cid, "messages"), {type: "system", text, senderId: me.uid, createdAt: serverTimestamp(), expireAt: expireAt(), deleted: false}).catch(console.error);
 const wait = (n) => new Promise((r) => setTimeout(r, n));
 const chatRef = () => doc(db, "chats", cid);
 const fail = (err) => { console.error(err); toast("That didn't work: " + (err.code || err.message)); };
@@ -1154,7 +1169,7 @@ async function aiRespond(sentText) {
     if (reply === null) return;   // the person said no to the AI notice
     reply = String(reply).replace(/\*\*(.*?)\*\*/g, "$1").trim();
     if (!reply) return;
-    await addDoc(collection(db, "chats", cid, "messages"), {senderId: "ai", ai: true, createdAt: serverTimestamp(), text: reply.slice(0, 6000), replyTo: null, deleted: false});
+    await addDoc(collection(db, "chats", cid, "messages"), {senderId: "ai", ai: true, createdAt: serverTimestamp(), expireAt: expireAt(), text: reply.slice(0, 6000), replyTo: null, deleted: false});
     await updateDoc(doc(db, "chats", cid), {lastMessage: reply.slice(0, 200), lastMessageAt: serverTimestamp(), lastSender: "ai", ["unread." + me.uid]: increment(1)});
   } catch (err) { console.error(err); toast(err.message || "The AI could not answer."); }
   finally { aiBusy = false; renderHead(); if (aiAgain) { aiAgain = false; aiRespond(""); } }
