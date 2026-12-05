@@ -14,7 +14,7 @@ async function loadStorage() {
   if (!storageSdk) { storageSdk = await import("https://www.gstatic.com/firebasejs/10.14.1/firebase-storage.js"); storage = storageSdk.getStorage(); }
   return storageSdk;
 }
-import {readChatMessages, saveChatMessages} from "./offline.js";
+import {readChatMessages, saveChatMessages, clearChatOfflineMessages} from "./offline.js";
 
 const qs = new URLSearchParams(location.search);
 const groupId = qs.get("g"), GROUP = !!groupId;          // GROUP: chat.html?g=<group id>
@@ -119,7 +119,7 @@ async function begin(known) {
   // CHANGED: a device that already holds history only asks Firestore for messages that are new or changed since the newest one it has
   // (minus a 5-minute safety margin). A device with no local history (new login) reads the 7-day window once.
   let since = 0;
-  for (const m of store.values()) since = Math.max(since, ms(m.updatedAt) || ms(m.createdAt) || 0);
+  for (const m of store.values()) if (!m.partial) since = Math.max(since, ms(m.updatedAt) || ms(m.createdAt) || 0);   // rows added only for the Calls tab are not a full sync
   const msgRef = collection(db, "chats", cid, "messages");
   const msgQuery = since ? query(msgRef, where("updatedAt", ">", new Date(since - 5 * 60e3)), orderBy("updatedAt")) : query(msgRef, orderBy("createdAt"));
   msgUnsub = onSnapshot(msgQuery, (s) => {
@@ -1244,6 +1244,7 @@ async function clearChat() {
   if (!(await dialog({title: "Clear this chat?", text: "All messages are removed from your view. " + (GROUP ? "Other members keep them." : "The other person keeps their copy."), ok: "Clear", danger: true}))) return;
   try {
     await updateDoc(chatRef(), {["clearedAt." + me.uid]: serverTimestamp(), ["unread." + me.uid]: 0});
+    store = new Map(); clearChatOfflineMessages(me.uid, cid).catch(() => {});   // NEW: also remove the cleared messages from this phone
     cur = {...cur, clearedAt: {...(cur.clearedAt || {}), [me.uid]: {toMillis: () => Date.now()}}};   // show it at once
     raw = raw.filter(visibleMsg); decodeAndShow();
     toast("Chat cleared.");
