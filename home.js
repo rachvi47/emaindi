@@ -533,5 +533,7 @@ startSession(() => {
   initCalls();
   initPush(me.uid).catch(() => {});   // NEW: keep this phone registered for notifications
   askOnFirstTap();   // the phone's own permission pop-ups (replaces the old custom screen)
+  // NEW: a few seconds later (when the chat list has loaded) back up to Google Drive if it is due, or remind the person
+  setTimeout(() => { import("./backup.js").then((m) => m.autoBackup(me.uid, me.email || "", {hasChats: chats.length > 0})).then((r) => { if (r && r.message) toast(r.message); }).catch(() => {}); }, 6000);
 });
 fitViewport();
