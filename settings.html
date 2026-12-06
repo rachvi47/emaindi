@@ -92,6 +92,8 @@ main{max-width:34rem;margin:0 auto;padding:1rem 1rem 3rem}
   </section>
 
   <section class="card" data-view="menu">
+    <!-- NEW: encrypted backup of your chats to your own Google Drive (opens backup.html) -->
+    <button class="row" id="goBackup"><span class="ico">&#9729;&#65039;</span><div>Chat backup<small>Google Drive, locked with your PIN</small></div><i class="chev">&#8250;</i></button>
     <button class="row" data-go="help"><span class="ico">&#10067;</span><div>Help<small>Invite a friend, about emaindi</small></div><i class="chev">&#8250;</i></button>
     <button class="row" data-go="account"><span class="ico">&#9881;&#65039;</span><div>Account<small>Log out, delete my account</small></div><i class="chev">&#8250;</i></button>
   </section>
@@ -155,6 +157,7 @@ main{max-width:34rem;margin:0 auto;padding:1rem 1rem 3rem}
 import {auth,db,onAuthStateChanged,signOut,updateProfile,doc,getDoc,setDoc,collection,getDocs} from "./fire.js";
 import {deleteUser,EmailAuthProvider,reauthenticateWithCredential,reauthenticateWithPopup,GoogleAuthProvider,RecaptchaVerifier,reauthenticateWithPhoneNumber,PhoneAuthProvider,updatePhoneNumber,linkWithCredential,updatePassword} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-auth.js";
 import {deleteDoc} from "https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore.js";
+import {clearAccountOfflineMessages} from "./offline.js";   // NEW: deleting the account also removes the chat history saved on this phone
 // notifications when the app is closed. push.js is loaded only when needed, so Settings still works without it.
 const push = () => import("./push.js");
 const pushStatus = async (uid) => { try { return await (await push()).pushStatus(uid); } catch (e) { return "unsupported"; } };
@@ -183,6 +186,7 @@ function route() {
 addEventListener("hashchange", route);
 route();
 document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => (location.hash = b.dataset.go)));
+$("#goBackup").addEventListener("click", () => (location.href = "backup.html"));   // NEW
 $("#back").addEventListener("click", (e) => {
   e.preventDefault();
   if (TITLES[(location.hash || "").slice(1)]) { history.length > 1 ? history.back() : (location.hash = ""); }   // inside a page: back to the menu
@@ -363,8 +367,9 @@ $("#invite").addEventListener("click", async () => {
 $("#about").addEventListener("click", () => toast("emaindi 1.0 · from Tohnna Corporation"));
 
 /* log out + delete */
+// Logging out keeps your chat history on this phone (it is not erased), so your old chats are still here when you log in again.
 $("#logout").addEventListener("click", async () => {
-  if (!(await ask({title: "Log out?", text: "You can log in again any time.", ok: "Log out"}))) return;
+  if (!(await ask({title: "Log out?", text: "You can log in again any time. Your chats stay saved on this phone.", ok: "Log out"}))) return;
   try { await setDoc(ref, {online: false}, {merge: true}); } catch (e) {}
   try { const did = localStorage.getItem("deviceId"); if (did) await deleteDoc(doc(db, "users", me.uid, "sessions", did)); } catch (e) {}   // this device leaves "Linked devices"
   try { await detachPush(me.uid); } catch (e) {}   // stop notifications for this account on this phone
@@ -410,7 +415,7 @@ function authMsg(e) {
 }
 
 $("#del").addEventListener("click", async () => {
-  if (!(await ask({title: "Delete account?", text: "Your profile, contacts list and key backup are deleted permanently. Your old messages stay with the people you chatted with. This cannot be undone.", ok: "Continue", danger: true}))) return;
+  if (!(await ask({title: "Delete account?", text: "Your profile, contacts list and key backup are deleted permanently, and so are the chats saved on this phone. Your old messages stay with the people you chatted with. A chat backup in your Google Drive is NOT deleted by this (turn it off first in Chat backup if you want it removed). This cannot be undone.", ok: "Continue", danger: true}))) return;
   const user = auth.currentUser;
   if (!user) return toast("Please log in again.");
   try {
@@ -423,7 +428,8 @@ $("#del").addEventListener("click", async () => {
     await deleteDoc(ref);
     // 3. delete the login itself
     await deleteUser(user);
-    try { localStorage.removeItem("lastUid"); indexedDB.deleteDatabase("emaindi-keys"); } catch (e) {}
+    try { await clearAccountOfflineMessages(user.uid); } catch (e) { console.warn("Local history:", e); }   // NEW: remove the chat history saved on this phone
+    try { localStorage.removeItem("lastUid"); indexedDB.deleteDatabase("emaindi-keys"); indexedDB.deleteDatabase("emaindi-backup"); } catch (e) {}   // NEW: also forget the backup key on this phone
     location.replace("login.html");
   } catch (e) {
     console.error(e);
