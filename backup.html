@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Chat backup - emaindi</title>
+<meta name="theme-color" content="#14213D">
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@800&family=DM+Sans:wght@400;600;700&display=swap" rel="stylesheet">
+<script>try{document.documentElement.dataset.theme=localStorage.getItem("theme")||"light"}catch(e){}</script>
+<style>
+:root{--bg:#FFF8E6;--card:#fff;--ink:#14213D;--soft:#4A5470;--line:#E3D5A6;--navy:#14213D;--gold:#FFC93C;--danger:#B3261E;--ok:#1B6B3A;
+--display:'Bricolage Grotesque','Trebuchet MS',system-ui,sans-serif;--body:'DM Sans',system-ui,-apple-system,'Segoe UI',Roboto,sans-serif}
+:root[data-theme=dark]{--bg:#0e1626;--card:#17213a;--ink:#f1f3f9;--soft:#a5adc4;--line:#2a3555;--danger:#ff8a80;--ok:#6fdc97}
+*{box-sizing:border-box}[hidden]{display:none!important}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--body);-webkit-font-smoothing:antialiased}
+button,input{font:inherit;color:inherit}button{cursor:pointer;border:0;background:none}
+.top{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:.6rem;padding:.75rem 1rem;padding-top:max(.75rem,env(safe-area-inset-top));background:var(--navy);color:#fff}
+.top a{color:#fff;text-decoration:none;font-size:1.4rem;width:2.2rem;height:2.2rem;display:grid;place-items:center;border-radius:50%}
+.top h1{margin:0;font-family:var(--display);font-size:1.4rem;color:var(--gold)}
+main{max-width:34rem;margin:0 auto;padding:1rem 1rem 3rem}
+.card{background:var(--card);border-radius:1.2rem;margin-bottom:1rem;overflow:hidden;border:1px solid var(--line);padding:1.1rem}
+.card h2{margin:0 0 .5rem;font-size:1.05rem}
+.big{font-size:1.5rem;font-weight:700;margin:.2rem 0}
+.soft{color:var(--soft);font-size:.9rem;line-height:1.45;margin:.2rem 0}
+.ok{color:var(--ok)}.bad{color:var(--danger)}
+.btn{display:block;width:100%;margin-top:.7rem;padding:.8rem;border-radius:2rem;background:var(--navy);color:#fff;font-weight:700;text-align:center}
+:root[data-theme=dark] .btn{background:var(--gold);color:var(--navy)}
+.btn.ghost{background:none;color:var(--ink);border:1.5px solid var(--line)}
+.btn.danger{background:none;color:var(--danger);border:1.5px solid var(--danger)}
+.btn:disabled{opacity:.5}
+#prog{margin:.8rem 0 0;font-size:.9rem;color:var(--soft);min-height:1.2em}
+ul{margin:.4rem 0 0;padding-left:1.1rem;color:var(--soft);font-size:.9rem;line-height:1.5}
+#msg{position:fixed;left:50%;bottom:max(1.2rem,env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--navy);color:#fff;padding:.7rem 1.2rem;border-radius:2rem;font-size:.9rem;z-index:30;max-width:90%;text-align:center}
+#dlg{position:fixed;inset:0;background:rgba(20,33,61,.55);display:grid;place-items:center;z-index:20;padding:1rem}
+#dlg .dbox{background:var(--card);color:var(--ink);border-radius:1.2rem;padding:1.3rem;width:min(100%,23rem)}
+#dlg h3{margin:0 0 .4rem}
+#dlg p{margin:0 0 .8rem;color:var(--soft);font-size:.9rem;line-height:1.4}
+#dlg input{width:100%;padding:.7rem .9rem;border-radius:.7rem;border:1.5px solid var(--line);background:transparent;color:inherit;outline:0;margin-bottom:.8rem}
+#dlg .dact{display:flex;justify-content:flex-end;gap:.5rem}
+#dlg .dact button{padding:.6rem 1.1rem;border-radius:2rem;font-weight:700;background:var(--navy);color:#fff}
+#dlg .dact button[data-a=c]{background:none;color:inherit}
+#dlg .dact button.dng{background:#B3261E;color:#fff}
+</style>
+</head>
+<body>
+<header class="top"><a href="settings.html" aria-label="Back">&#8592;</a><h1>Chat backup</h1></header>
+<main>
+  <section class="card">
+    <h2>Google Drive backup</h2>
+    <div class="big" id="state">Loading…</div>
+    <p class="soft" id="detail"></p>
+    <p id="prog"></p>
+    <button class="btn" id="setup" hidden>Set up backup</button>
+    <button class="btn" id="now" hidden>Back up now</button>
+    <button class="btn ghost" id="restore" hidden>Restore from Google Drive</button>
+    <button class="btn danger" id="off" hidden>Turn off backup</button>
+  </section>
+
+  <section class="card">
+    <h2>How it works</h2>
+    <ul>
+      <li>Your chats are kept on this phone. Our server keeps only the last 7 days.</li>
+      <li>The backup is saved in a hidden folder of <b>your own</b> Google Drive. It does not show in your Drive files and uses your Drive space.</li>
+      <li>It is locked with a backup PIN <b>before</b> it leaves this phone. Nobody else can read it, not even us.</li>
+      <li><b>If you forget the PIN, the backup cannot be restored.</b></li>
+      <li>Back up at least every few days. Chats older than 7 days exist only on your phone and in this backup.</li>
+      <li>To use your chats on a new phone, log in, open this page and tap Restore.</li>
+    </ul>
+  </section>
+</main>
+<div id="msg" hidden></div>
+<div id="dlg" hidden></div>
+
+<script type="module">
+import {auth, onAuthStateChanged} from "./fire.js";
+import {status, setup, backupNow, restore, disable, formatBytes} from "./backup.js";
+
+const $ = (s) => document.querySelector(s);
+let me, busy = false, toastT;
+function toast(t) { const m = $("#msg"); m.textContent = t; m.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (m.hidden = true), 4200); }
+function ask({title, text = "", input = "", ok = "OK", cancel = "Cancel", danger = false}) {
+  return new Promise((res) => {
+    const d = $("#dlg");
+    d.innerHTML = `<div class="dbox"><h3></h3><p></p>${input ? `<input id="dIn" type="${input}" autocomplete="off">` : ""}<div class="dact">${cancel ? '<button data-a="c"></button>' : ""}<button data-a="o" class="${danger ? "dng" : ""}"></button></div></div>`;
+    d.querySelector("h3").textContent = title; d.querySelector("p").textContent = text; d.querySelector('[data-a="o"]').textContent = ok;
+    if (cancel) d.querySelector('[data-a="c"]').textContent = cancel;
+    d.hidden = false;
+    const inp = $("#dIn"), done = (v) => { d.hidden = true; d.onclick = null; res(v); };
+    if (inp) { inp.focus(); inp.addEventListener("keydown", (e) => { if (e.key === "Enter") done(inp.value); }); }
+    d.onclick = (e) => { const a = e.target.dataset.a; if (a === "o") done(inp ? inp.value : true); else if (a === "c" || e.target === d) done(null); };
+  });
+}
+const ago = (t) => { if (!t) return "never"; const m = Math.round((Date.now() - t) / 60000); return m < 1 ? "just now" : m < 60 ? m + " min ago" : m < 1440 ? Math.round(m / 60) + " h ago" : Math.round(m / 1440) + " days ago"; };
+const setProg = (t) => { $("#prog").textContent = t || ""; };
+function lock(on) { busy = on; ["#setup", "#now", "#restore", "#off"].forEach((s) => ($(s).disabled = on)); }
+const why = (e) => (e && e.message) || "Something went wrong.";
+
+async function refresh() {
+  const s = await status(me.uid);
+  const st = $("#state"), dt = $("#detail");
+  $("#setup").hidden = s.configured; $("#now").hidden = !s.configured; $("#off").hidden = !s.configured; $("#restore").hidden = false;
+  if (!s.configured) {
+    st.textContent = "Not set up"; st.className = "big bad";
+    dt.textContent = "Your chats older than 7 days are not backed up yet. Set up a backup to keep them safe.";
+  } else {
+    const days = (Date.now() - s.lastOk) / 864e5;
+    st.textContent = s.lastOk ? "Last backup: " + ago(s.lastOk) : "No backup finished yet";
+    st.className = "big " + (s.lastOk && days < 3 && !s.lastErr ? "ok" : "bad");
+    dt.textContent = (s.lastOk ? s.lastChats + (s.lastChats === 1 ? " chat" : " chats") + " · " + formatBytes(s.lastBytes) + " on Google Drive" : "") + (s.email ? " · " + s.email : "") + (s.lastErr ? " · Last problem: " + s.lastErr : "");
+  }
+}
+
+async function run(fn) {
+  if (busy) return;
+  lock(true); setProg("");
+  try { await fn(); } catch (e) { console.error(e); toast(why(e)); setProg(""); }
+  lock(false); refresh();
+}
+const summary = (r) => (r.filesUploaded ? "Backup done · " + r.filesUploaded + (r.filesUploaded === 1 ? " file" : " files") + " uploaded." : "Backup is up to date.");
+
+async function doRestore() {
+  const pin = await ask({title: "Enter your backup PIN", text: "The PIN you chose when you set up the backup.", input: "password", ok: "Restore"});
+  if (!pin) return;
+  const r = await restore(me.uid, me.email || "", pin, setProg);
+  setProg("");
+  toast("Restored " + r.messages + " messages from " + r.chats + (r.chats === 1 ? " chat." : " chats."));
+}
+
+$("#setup").addEventListener("click", () => run(async () => {
+  const p1 = await ask({title: "Create a backup PIN", text: "This PIN locks your backup. You need it to restore your chats on a new phone. If you forget it, the backup cannot be recovered. Use 8 or more characters.", input: "password", ok: "Next"});
+  if (p1 === null) return;
+  if (p1.length < 8) return toast("The PIN must be at least 8 characters.");
+  const p2 = await ask({title: "Repeat the PIN", input: "password", ok: "Start backup"});
+  if (p2 === null) return;
+  if (p2 !== p1) return toast("The two PINs do not match.");
+  try {
+    const r = await setup(me.uid, me.email || "", p1, setProg);
+    setProg(""); toast(summary(r));
+  } catch (e) {
+    if (e.code !== "exists") throw e;
+    setProg("");
+    if (await ask({title: "A backup already exists", text: "This Google account already has an emaindi backup. Do you want to restore it? You need its PIN.", ok: "Restore it"})) await doRestore();
+  }
+}));
+$("#now").addEventListener("click", () => run(async () => { const r = await backupNow(me.uid, {email: me.email || "", interactive: true, onProgress: setProg}); setProg(""); toast(summary(r)); }));
+$("#restore").addEventListener("click", () => run(doRestore));
+$("#off").addEventListener("click", () => run(async () => {
+  if (!(await ask({title: "Turn off backup?", text: "Automatic backups on this phone stop.", ok: "Turn off", danger: true}))) return;
+  const del = !!(await ask({title: "Delete the copy on Google Drive too?", text: "Choose Delete only if you no longer need the backup. It cannot be undone.", ok: "Delete it", cancel: "Keep it", danger: true}));
+  await disable(me.uid, me.email || "", del);
+  toast(del ? "Backup turned off and deleted from Google Drive." : "Backup turned off. The copy on Google Drive was kept.");
+}));
+
+onAuthStateChanged(auth, (user) => {
+  if (!user) { setTimeout(() => { if (!auth.currentUser) location.replace("login.html"); }, 2500); return; }
+  me = user; refresh();
+});
+</script>
+</body>
+</html>
