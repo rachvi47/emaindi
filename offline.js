@@ -193,6 +193,49 @@ export async function clearChatOfflineMessages(uid, cid) {
   });
 }
 
+// NEW (backup): every stored row of this account, as plain objects (used to build the encrypted Google Drive backup)
+export async function exportAccountRows(uid) {
+  if (!uid || !("indexedDB" in window)) return [];
+  const db = await openDB();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("messages", "readonly");
+    const out = [];
+    const req = tx.objectStore("messages").openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return;
+      if (cursor.value.key.startsWith(uid + "::")) out.push(cursor.value);
+      cursor.continue();
+    };
+    tx.oncomplete = () => resolve(out);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+// NEW (backup): puts rows from a backup back on this device. Rows that are already here are never overwritten.
+export async function importAccountRows(uid, rows) {
+  if (!uid || !rows || !rows.length || !("indexedDB" in window)) return 0;
+  askPersist();
+  const db = await openDB();
+  let added = 0;
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction("messages", "readwrite");
+    const store = tx.objectStore("messages");
+    const kr = store.getAllKeys();
+    kr.onsuccess = () => {
+      const have = new Set(kr.result || []);
+      for (const row of rows) {
+        if (!row || typeof row.key !== "string" || !row.key.startsWith(uid + "::") || have.has(row.key)) continue;
+        store.put(row); added++;
+      }
+    };
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error || new Error("Could not restore messages"));
+    tx.onabort = () => reject(tx.error || new Error("Restore was aborted"));
+  });
+  return added;
+}
+
 export async function offlineStorageEstimate() {
   if (!navigator.storage || !navigator.storage.estimate) return null;
   return navigator.storage.estimate();
